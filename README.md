@@ -1,7 +1,7 @@
 # Auto Backup Tool
 
-YAML-konfiguriertes Backup-Skript für den VPS. Sichert Pfade (z. B. `/docker/container/…`)
-in ein Zielverzeichnis (z. B. `/backup/container/…`) und benachrichtigt nach erfolgreichem
+YAML-konfiguriertes Backup-Skript für den VPS. Sichert Pfade (z. B. `/srv/data/appdata`)
+in ein Zielverzeichnis (z. B. `/srv/backups/appdata`) und benachrichtigt nach erfolgreichem
 Backup via **Gotify** oder einem **generischen Webhook**. Die zeitliche Steuerung erfolgt
 über einen **Cron-Job**.
 
@@ -76,8 +76,8 @@ sudo autobackup /etc/autobackup/backup.yml
 | Key | Pflicht | Beschreibung |
 |---|---|---|
 | `name` | ja | Eindeutiger Name (bestimmt den Datei-/Ordnernamen des Backups) |
-| `source` | ja | Quellpfad, z. B. `/docker/container/appdata` |
-| `destination` | ja | Zielpfad, z. B. `/backup/container/appdata` |
+| `source` | ja | Quellpfad, z. B. `/srv/data/appdata` |
+| `destination` | ja | Zielpfad, z. B. `/srv/backups/appdata` |
 | `method` | nein | `tar` (Standard) oder `rsync` |
 | `keep_days` | nein | Alte Backups löschen, die älter als N Tage sind |
 | `keep_count` | nein | Nur die neuesten N Backups behalten |
@@ -102,15 +102,15 @@ log_file: "/var/log/autobackup.log"
 
 backups:
   - name: "appdata"
-    source: "/docker/container/appdata"
-    destination: "/backup/container/appdata"
+    source: "/srv/data/appdata"
+    destination: "/srv/backups/appdata"
     method: "tar"
     keep_days: 7
     keep_count: 5
 
   - name: "database"
-    source: "/docker/container/mysql"
-    destination: "/backup/container/mysql"
+    source: "/srv/data/mysql"
+    destination: "/srv/backups/mysql"
     method: "rsync"
     keep_count: 10
     exclude:
@@ -118,8 +118,8 @@ backups:
       - "tmp/*"
 
   - name: "beispiel-deaktiviert"
-    source: "/docker/container/beispiel"
-    destination: "/backup/container/beispiel"
+    source: "/srv/data/beispiel"
+    destination: "/srv/backups/beispiel"
     method: "tar"
     enabled: false
 ```
@@ -184,7 +184,7 @@ Das Script wertet den HTTP-Status aus: `2xx` gilt als Erfolg.
 Erzeugt pro Lauf eine Archiv-Datei:
 
 ```
-/backup/container/appdata/appdata_20260101_023001.tar.gz
+/srv/backups/appdata/appdata_20260101_023001.tar.gz
 ```
 
 Das Archiv wird mit `gzip` komprimiert. Exclude-Muster werden an `tar` durchgereicht
@@ -197,7 +197,7 @@ Vollständigkeit der Daten besser geeignet ist die rsync-Methode.
 Erzeugt pro Lauf ein timestampiertes Verzeichnis:
 
 ```
-/backup/container/mysql/mysql_20260101_023001/
+/srv/backups/mysql/mysql_20260101_023001/
 ```
 
 Identische Dateien werden dank `--link-dest` als **Hardlinks** auf den vorherigen Lauf
@@ -249,9 +249,9 @@ keep_count: 7
 ```
 ===== Autobackup gestartet (2026-01-01 02:30:01) =====
 Konfiguration: /etc/autobackup/backup.yml  |  Jobs: 2
-OK   appdata: /backup/container/appdata/appdata_20260101_023001.tar.gz (1,2G)
+OK   appdata: /srv/backups/appdata/appdata_20260101_023001.tar.gz (1,2G)
 Benachrichtigung gesendet (HTTP 200)
-OK   database: /backup/container/mysql/mysql_20260101_023001 (800M)
+OK   database: /srv/backups/mysql/mysql_20260101_023001 (800M)
 Benachrichtigung gesendet (HTTP 200)
 ===== Autobackup erfolgreich beendet =====
 ```
