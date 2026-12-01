@@ -11,7 +11,7 @@
 set -u
 set -o pipefail
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 
 CONFIG="${1:-/etc/autobackup/backup.yml}"
 
@@ -27,10 +27,14 @@ NOTIFY_TOKEN_FILE=""        # alternativ: Datei, in der das Token steht
 NOTIFY_TITLE="Autobackup"
 NOTIFY_ON_ERROR="false"
 
+# Docker-Einstellungen (nur für methode "docker-volume" nötig)
+DOCKER_CMD="docker"
+DOCKER_HELPER_IMAGE="alpine:latest"
+
 # Backup-Jobs
 JOB_COUNT=0
 declare -a JOB_NAME JOB_SRC JOB_DEST JOB_METHOD JOB_KEEP_DAYS JOB_KEEP_COUNT
-declare -a JOB_ENABLED JOB_NOTIFY JOB_EXCLUDES
+declare -a JOB_ENABLED JOB_NOTIFY JOB_EXCLUDES JOB_VOLUME
 
 # ---------------------------------------------------------------------------
 # Hilfsfunktionen
@@ -134,9 +138,19 @@ parse_config() {
     if [ -z "$leading" ]; then
       key="${line%%:*}"
       case "$key" in
-        notify | backups) section="$key" ;;
+        notify | backups | docker) section="$key" ;;
         log_file) LOG_FILE="$(_val "$rawline")" ;;
         *) : ;;  # unbekannte Top-Level-Zeile ignorieren
+      esac
+      continue
+    fi
+
+    # docker-Bereich
+    if [ "$section" = "docker" ]; then
+      key="${line%%:*}"
+      case "$key" in
+        command)      DOCKER_CMD="$(_val "$rawline")" ;;
+        helper_image) DOCKER_HELPER_IMAGE="$(_val "$rawline")" ;;
       esac
       continue
     fi
@@ -171,6 +185,7 @@ parse_config() {
           JOB_ENABLED[$job]="true"
           JOB_NOTIFY[$job]="true"
           JOB_EXCLUDES[$job]=""
+          JOB_VOLUME[$job]=""
         elif [ "$job" -ge 0 ]; then
           # Exclude-Eintrag:   - "pattern"
           JOB_EXCLUDES[$job]="${JOB_EXCLUDES[$job]}$(_val "$rawline");"
@@ -181,6 +196,7 @@ parse_config() {
           source)      JOB_SRC[$job]="$(_val "$rawline")" ;;
           destination) JOB_DEST[$job]="$(_val "$rawline")" ;;
           method)      JOB_METHOD[$job]="$(_val "$rawline")" ;;
+          volume)      JOB_VOLUME[$job]="$(_val "$rawline")" ;;
           keep_days)   JOB_KEEP_DAYS[$job]="$(_val "$rawline")" ;;
           keep_count)  JOB_KEEP_COUNT[$job]="$(_val "$rawline")" ;;
           enabled)     JOB_ENABLED[$job]="$( _bool "$(_val "$rawline")" )" ;;
@@ -285,22 +301,28 @@ run_job() {
   local src="${JOB_SRC[$i]}"
   local dest="${JOB_DEST[$i]}"
   local method="${JOB_METHOD[$i]:-tar}"
+  local volume="${JOB_VOLUME[$i]:-}"
   local enable="${JOB_ENABLED[$i]:-true}"
   local do_notify="${JOB_NOTIFY[$i]:-true}"
   local keep_days="${JOB_KEEP_DAYS[$i]}"
   local keep_count="${JOB_KEEP_COUNT[$i]}"
-  local ts target prev size ex
+  local ts target prev size ex dest_abs
   local -a exargs=()
 
   if [ "$enable" != "true" ]; then
     log "ÜBERSPRINGE $name (enabled: false)"
     return 0
   fi
-  if [ -z "$src" ] || [ -z "$dest" ]; then
+  if [ "$method" = "docker-volume" ]; then
+    if [ -z "$volume" ] || [ -z "$dest" ]; then
+      log "ÜBERSPRINGE $name (volume/destination fehlt in Konfiguration)"
+      return 0
+    fi
+  elif [ -z "$src" ] || [ -z "$dest" ]; then
     log "ÜBERSPRINGE $name (source/destination fehlt in Konfiguration)"
     return 0
   fi
-  if [ ! -e "$src" ]; then
+  if [ "$method" != "docker-volume" ] && [ ! -e "$src" ]; then
     log "FEHLER $name: Quelle existiert nicht: $src"
     [ "$do_notify" = "true" ] && [ "$NOTIFY_ON_ERROR" = "true" ] \
       && notify "$name – FEHLER" "Quelle existiert nicht: $src"
@@ -308,12 +330,14 @@ run_job() {
   fi
 
   # Ziel darf nicht innerhalb der Quelle liegen (Endlosschleife / rekursives Backup)
-  case "${dest%/}/" in
-    "${src%/}/"*)
-      log "FEHLER $name: Ziel ($dest) liegt innerhalb der Quelle ($src)"
-      return 1
-      ;;
-  esac
+  if [ "$method" != "docker-volume" ]; then
+    case "${dest%/}/" in
+      "${src%/}/"*)
+        log "FEHLER $name: Ziel ($dest) liegt innerhalb der Quelle ($src)"
+        return 1
+        ;;
+    esac
+  fi
 
   mkdir -p "$dest" || {
     log "FEHLER $name: Zielverzeichnis kann nicht angelegt werden: $dest"
@@ -375,8 +399,49 @@ run_job() {
         return 1
       fi
       ;;
+    docker-volume)
+      command -v "$DOCKER_CMD" >/dev/null 2>&1 || {
+        log "FEHLER $name: Docker-CLI nicht gefunden ('$DOCKER_CMD')"
+        [ "$do_notify" = "true" ] && [ "$NOTIFY_ON_ERROR" = "true" ] \
+          && notify "$name – FEHLER" "Docker-CLI nicht gefunden: $DOCKER_CMD"
+        return 1
+      }
+      if ! "$DOCKER_CMD" volume inspect "$volume" >/dev/null 2>&1; then
+        log "FEHLER $name: Docker-Volume nicht gefunden oder nicht erreichbar: $volume"
+        [ "$do_notify" = "true" ] && [ "$NOTIFY_ON_ERROR" = "true" ] \
+          && notify "$name – FEHLER" "Docker-Volume nicht gefunden: $volume"
+        return 1
+      fi
+
+      dest_abs="$(cd "$dest" && pwd)" || {
+        log "FEHLER $name: Zielverzeichnis nicht erreichbar: $dest"
+        return 1
+      }
+      target="${dest}/${name}_${ts}.tar.gz"
+
+      # Kurzlebiger Hilfscontainer liest das Volume und schreibt das Archiv
+      # direkt ins Zielverzeichnis. Das Archiv enthält die Dateien des Volumes
+      # direkt an der Wurzel (wie bei der tar-Methode).
+      if "$DOCKER_CMD" run --rm \
+           --volume "${volume}:/src:ro" \
+           --volume "${dest_abs}:/backup" \
+           "$DOCKER_HELPER_IMAGE" \
+           tar ${exargs[@]+"${exargs[@]}"} -czf "/backup/$(basename "$target")" -C /src . \
+           2>>"$LOG_FILE"; then
+        size="$(du -sh "$target" 2>/dev/null | cut -f1)"
+        log "OK   $name: $target ($size, Volume: $volume)"
+        rotate "$dest" "$name" "$keep_days" "$keep_count"
+        [ "$do_notify" = "true" ] && notify "$name – OK" "Volume-Backup erfolgreich: $target ($size)"
+      else
+        log "FEHLER $name: Docker-Volume-Backup fehlgeschlagen (Volume: $volume)"
+        rm -f "$target"
+        [ "$do_notify" = "true" ] && [ "$NOTIFY_ON_ERROR" = "true" ] \
+          && notify "$name – FEHLER" "Docker-Volume-Backup fehlgeschlagen: $volume"
+        return 1
+      fi
+      ;;
     *)
-      log "FEHLER $name: unbekannte Methode '$method' (erlaubt: tar, rsync)"
+      log "FEHLER $name: unbekannte Methode '$method' (erlaubt: tar, rsync, docker-volume)"
       return 1
       ;;
   esac

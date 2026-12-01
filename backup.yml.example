@@ -20,6 +20,11 @@ notify:
 # --- Logging (optional) ------------------------------------------------------
 log_file: "/var/log/autobackup.log"
 
+# --- Docker (optional, nur für methode "docker-volume") ----------------------
+docker:
+  command: "docker"               # Pfad/Befehl zur Docker-CLI
+  helper_image: "alpine:latest"   # Hilfsimage mit tar; wird bei Bedarf gepullt
+
 # --- Backup-Jobs -------------------------------------------------------------
 backups:
 
@@ -27,7 +32,7 @@ backups:
   - name: "appdata"
     source: "/srv/data/appdata"
     destination: "/srv/backups/appdata"
-    method: "tar"           # "tar" oder "rsync"
+    method: "tar"           # "tar", "rsync" oder "docker-volume"
     keep_days: 7            # optional: älter als 7 Tage löschen
     keep_count: 5           # optional: max. 5 Backups behalten
 
@@ -41,6 +46,17 @@ backups:
     exclude:
       - "*.tmp"
       - "tmp/*"
+
+  # docker-volume: benanntes Docker-Volume als komprimiertes Archiv
+  # Volume-Namen anzeigen: docker volume ls
+  - name: "nextcloud-data"
+    method: "docker-volume"
+    volume: "nextcloud_appdata"     # exakter Name des Docker-Volumes
+    destination: "/srv/backups/nextcloud-data"
+    keep_days: 14
+    keep_count: 7
+    exclude:
+      - "cache/*"
 
   # Job vorübergehend deaktivieren
   - name: "example-disabled"

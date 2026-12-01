@@ -1,15 +1,16 @@
 # Auto Backup Tool
 
 YAML-konfiguriertes Backup-Skript für den VPS. Sichert Pfade (z. B. `/srv/data/appdata`)
-in ein Zielverzeichnis (z. B. `/srv/backups/appdata`) und benachrichtigt nach erfolgreichem
-Backup via **Gotify** oder einem **generischen Webhook**. Die zeitliche Steuerung erfolgt
-über einen **Cron-Job**.
+in ein Zielverzeichnis (z. B. `/srv/backups/appdata`), auf Wunsch auch benannte
+**Docker-Volumes**, und benachrichtigt nach erfolgreichem Backup via **Gotify** oder
+einem **generischen Webhook**. Die zeitliche Steuerung erfolgt über einen **Cron-Job**.
 
 ## Funktionen
 
-- **Zwei Backup-Methoden** pro Eintrag wählbar:
+- **Drei Backup-Methoden** pro Eintrag wählbar:
   - `tar` – komprimiertes Archiv (`<name>_<zeitstempel>.tar.gz`)
   - `rsync` – timestampierte Verzeichnisse mit **Hardlinks** zur Speicherplatzersparnis
+  - `docker-volume` – benannte **Docker-Volumes** als komprimiertes Archiv
 - **Rotation** altbackups pro Eintrag individuell einstellbar:
   - nach **Tagen** (`keep_days`) und/oder
   - nach **Anzahl** (`keep_count`)
@@ -19,7 +20,8 @@ Backup via **Gotify** oder einem **generischen Webhook**. Die zeitliche Steuerun
 - Exclude-Listen pro Job
 - Einfaches Logging in eine Logdatei
 - Lock-Mechanismus, damit sich parallele Läufe (doppelte Cron-Aufrufe) nicht in die Quere kommen
-- Pure Bash, **keine** zusätzlichen Tools (kein `yq`, kein Python) nötig – nur Standard-Nützlichkeiten
+- Pure Bash, **keine** zusätzlichen Tools (kein `yq`, kein Python) nötig – nur
+  Standard-Nützlichkeiten; für Docker-Volume-Jobs zusätzlich die Docker-CLI
 
 ## Voraussetzungen
 
@@ -29,6 +31,7 @@ Backup via **Gotify** oder einem **generischen Webhook**. Die zeitliche Steuerun
 | `tar` | tar-Methode | `sudo apt install tar` |
 | `rsync` | rsync-Methode | `sudo apt install rsync` |
 | `curl` | Benachrichtigung | `sudo apt install curl` |
+| `docker` | docker-volume-Methode | siehe [Docker-Dokumentation](https://docs.docker.com/engine/install/) |
 | `util-linux` (flock) | Lock | i. d. R. vorhanden |
 | `find`, `ls`, `du`, etc. | Rotation, Logging | i. d. R. vorhanden |
 
@@ -70,15 +73,18 @@ sudo autobackup /etc/autobackup/backup.yml
 | `notify.title` | Titel, der an Benachrichtigungen vorangestellt wird | `Autobackup` |
 | `notify.notify_on_error` | `true` – auch bei Fehlern benachrichtigen | `false` |
 | `log_file` | Pfad zur Logdatei | `/var/log/autobackup.log` |
+| `docker.command` | Docker-CLI (Pfad oder Befehl) für `docker-volume` | `docker` |
+| `docker.helper_image` | Hilfsimage mit `tar` für `docker-volume` (wird bei Bedarf gepullt) | `alpine:latest` |
 
 ### Backup-Jobs (`backups:`)
 
 | Key | Pflicht | Beschreibung |
 |---|---|---|
 | `name` | ja | Eindeutiger Name (bestimmt den Datei-/Ordnernamen des Backups) |
-| `source` | ja | Quellpfad, z. B. `/srv/data/appdata` |
+| `source` | ja* | Quellpfad, z. B. `/srv/data/appdata` (*nicht bei `docker-volume`) |
+| `volume` | ja* | Name des Docker-Volumes, z. B. `nextcloud_appdata` (*nur bei `docker-volume`) |
 | `destination` | ja | Zielpfad, z. B. `/srv/backups/appdata` |
-| `method` | nein | `tar` (Standard) oder `rsync` |
+| `method` | nein | `tar` (Standard), `rsync` oder `docker-volume` |
 | `keep_days` | nein | Alte Backups löschen, die älter als N Tage sind |
 | `keep_count` | nein | Nur die neuesten N Backups behalten |
 | `enabled` | nein | `true` / `false` – Job ohne Löschen deaktivieren |
@@ -100,6 +106,10 @@ notify:
 
 log_file: "/var/log/autobackup.log"
 
+docker:
+  command: "docker"
+  helper_image: "alpine:latest"
+
 backups:
   - name: "appdata"
     source: "/srv/data/appdata"
@@ -116,6 +126,13 @@ backups:
     exclude:
       - "*.tmp"
       - "tmp/*"
+
+  - name: "nextcloud-data"
+    method: "docker-volume"
+    volume: "nextcloud_appdata"
+    destination: "/srv/backups/nextcloud-data"
+    keep_days: 14
+    keep_count: 7
 
   - name: "beispiel-deaktiviert"
     source: "/srv/data/beispiel"
@@ -208,6 +225,50 @@ gespiegelt, Excludes werden durchgereicht.
 > Hinweis: `--link-dest` funktioniert nur innerhalb desselben Dateisystems. Das
 > Zielverzeichnis sollte daher auf einem einzigen Mount liegen.
 
+### docker-volume
+
+Sichert den Inhalt eines benannten Docker-Volumes als komprimiertes Archiv:
+
+```
+/srv/backups/nextcloud-data/nextcloud-data_20260101_023001.tar.gz
+```
+
+Der Volume-Name muss exakt dem Eintrag aus `docker volume ls` entsprechen. Bei
+Docker Compose wird häufig der Projektname vorangestellt (z. B. `meinprojekt_appdata`):
+
+```bash
+docker volume ls
+docker volume inspect nextcloud_appdata
+```
+
+Für das Backup startet das Script einen kurzlebigen Hilfscontainer
+(`docker.helper_image`, Standard `alpine:latest`). Er bindet das Volume
+**schreibgeschützt** unter `/src` und das Zielverzeichnis unter `/backup` ein und
+erzeugt dort mit `tar` das Archiv. Das Image wird bei Bedarf automatisch gepullt;
+der Container wird nach dem Lauf wieder entfernt.
+
+- Das Archiv enthält die Dateien des Volumes direkt an der Wurzel (wie bei `tar`).
+- `exclude`-Muster werden an `tar` im Hilfscontainer durchgereicht.
+- Die Rotation (`keep_days`/`keep_count`) funktioniert unverändert.
+- Das Script benötigt Zugriff auf den Docker-Socket (als root oder als Mitglied
+  der Gruppe `docker`).
+
+> **Hinweis:** Das Volume wird während des Backups nicht gestoppt. Bei Datenbanken
+> oder anderen Diensten mit laufenden Schreibzugriffen kann das Archiv daher einen
+> inkonsistenten Stand enthalten. Für solche Fälle den Dienst vorher stoppen oder
+> einen konsistenten Dump (z. B. `mysqldump`) als eigenen Job sichern.
+
+**Wiederherstellen** in ein neues oder vorhandenes Volume:
+
+```bash
+docker volume create nextcloud_appdata
+docker run --rm \
+  -v nextcloud_appdata:/data \
+  -v /srv/backups/nextcloud-data:/backup:ro \
+  alpine:latest \
+  tar -xzf /backup/nextcloud-data_20260101_023001.tar.gz -C /data
+```
+
 ## Rotation
 
 Die Rotation läuft **nach jedem erfolgreichen Backup** ab:
@@ -230,7 +291,11 @@ keep_count: 7
 | `FATAL: Es läuft bereits eine Autobackup-Instanz` | Vorheriger Lauf läuft noch (Lock-Datei `/tmp/autobackup.lock`); kurz warten |
 | Benachrichtigung wird nicht gesendet | `curl` installieren, `notify.url` prüfen, Token-Datei prüfen |
 | `curl: command not found` | `sudo apt install curl` |
-| Gotify meldet `401` | Token falsch oder Token-Datei mit Leerzeichen/Zeilenumbruch gespeichert |
+| `Gotify meldet 401` | Token falsch oder Token-Datei mit Leerzeichen/Zeilenumbruch gespeichert |
+| `Docker-Volume nicht gefunden` | Exakten Namen mit `docker volume ls` prüfen; Script als root bzw. in der Gruppe `docker` ausführen |
+| `permission denied … docker.sock` | Script mit `sudo` oder als Mitglied der Gruppe `docker` starten |
+| `docker: command not found` | Docker installieren oder `docker.command` auf den vollständigen Pfad setzen |
+| Hilfsimage kann nicht geladen werden | Internet/Registry prüfen, Image vorab pullen oder ein anderes `docker.helper_image` mit `tar` verwenden |
 | `rsync … "--link-dest" … »not a hard link«` | Warnung bei ersten Läufen; unkritisch, es wird kopiert statt verlinkt |
 | Backups fehlen bei Rotation | Namen prüfen – jeder Job braucht einen **eindeutigen** Namen ohne `/` |
 
@@ -241,6 +306,8 @@ keep_count: 7
 - **Eindeutige Namen** pro Job verwenden; Namen ungliche Werte wie `/` vermeiden.
 - Konfiguration und Token-Datei mit `chmod 600` vor Zugriffen durch andere Benutzer
   schützen.
+- Zugriff auf den Docker-Socket entspricht faktisch root-Rechten. Das Script daher
+  nur mit vertrauenswürdiger Konfiguration und möglichst als root ausführen.
 - Werte mit Sonderzeichen (`#`, Leerzeichen, `:`) in **Anführungszeichen** setzen.
 - Natürlich zu Testzwecken einmal manuell starten: `sudo autobackup /etc/autobackup/backup.yml`.
 
@@ -248,10 +315,12 @@ keep_count: 7
 
 ```
 ===== Autobackup gestartet (2026-01-01 02:30:01) =====
-Konfiguration: /etc/autobackup/backup.yml  |  Jobs: 2
+Konfiguration: /etc/autobackup/backup.yml  |  Jobs: 3
 OK   appdata: /srv/backups/appdata/appdata_20260101_023001.tar.gz (1,2G)
 Benachrichtigung gesendet (HTTP 200)
 OK   database: /srv/backups/mysql/mysql_20260101_023001 (800M)
+Benachrichtigung gesendet (HTTP 200)
+OK   nextcloud-data: /srv/backups/nextcloud-data/nextcloud-data_20260101_023001.tar.gz (250M, Volume: nextcloud_appdata)
 Benachrichtigung gesendet (HTTP 200)
 ===== Autobackup erfolgreich beendet =====
 ```
