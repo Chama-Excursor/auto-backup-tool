@@ -11,7 +11,7 @@ einem **generischen Webhook**. Die zeitliche Steuerung erfolgt über einen **Cro
   - `tar` – komprimiertes Archiv (`<name>_<zeitstempel>.tar.gz`)
   - `rsync` – timestampierte Verzeichnisse mit **Hardlinks** zur Speicherplatzersparnis
   - `docker-volume` – benannte **Docker-Volumes** als komprimiertes Archiv
-- **Rotation** altbackups pro Eintrag individuell einstellbar:
+- **Rotation** alter Backups pro Eintrag individuell einstellbar:
   - nach **Tagen** (`keep_days`) und/oder
   - nach **Anzahl** (`keep_count`)
 - **Benachrichtigung** bei Erfolg über Gotify oder Webhook
@@ -166,7 +166,7 @@ Weitere Beispiele:
 ```
 
 > Tipp: Ein separates Backup-Ziel und eine ausreichend große Rotation halten die
-> Laufzeit kurz. Bei mehreren/n-großen Pfaden reicht ein täglicher oder wöchentlicher
+> Laufzeit kurz. Bei mehreren/großen Pfaden reicht ein täglicher oder wöchentlicher
 > Lauf locker.
 
 ## Gotify einrichten
@@ -206,8 +206,8 @@ Erzeugt pro Lauf eine Archiv-Datei:
 
 Das Archiv wird mit `gzip` komprimiert. Exclude-Muster werden an `tar` durchgereicht
 (z. B. `--exclude '*.tmp'`). Es handelt sich um **Vollbackups** – jede Datei landet
-komprimiert im Archiv, Speicherbedarf kann hoch sein. Für Speicher sparen mit
-Vollständigkeit der Daten besser geeignet ist die rsync-Methode.
+komprimiert im Archiv, der Speicherbedarf kann daher hoch sein. Wenn Speicherplatz
+wichtiger ist als ein einzelnes Vollarchiv, ist die rsync-Methode besser geeignet.
 
 ### rsync
 
@@ -303,13 +303,13 @@ keep_count: 7
 
 - **Ziel nie innerhalb der Quelle** platzieren – das Script verweigert den Lauf, um
   Endlosschleifen zu verhindern.
-- **Eindeutige Namen** pro Job verwenden; Namen ungliche Werte wie `/` vermeiden.
+- **Eindeutige Namen** pro Job verwenden; ungültige Namen wie `/` vermeiden.
 - Konfiguration und Token-Datei mit `chmod 600` vor Zugriffen durch andere Benutzer
   schützen.
 - Zugriff auf den Docker-Socket entspricht faktisch root-Rechten. Das Script daher
   nur mit vertrauenswürdiger Konfiguration und möglichst als root ausführen.
 - Werte mit Sonderzeichen (`#`, Leerzeichen, `:`) in **Anführungszeichen** setzen.
-- Natürlich zu Testzwecken einmal manuell starten: `sudo autobackup /etc/autobackup/backup.yml`.
+- Vor dem ersten Cron-Lauf einmal manuell testen: `sudo autobackup /etc/autobackup/backup.yml`.
 
 ## Beispiel-Ablauf nach Erfolg
 
